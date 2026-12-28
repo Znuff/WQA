@@ -1,8 +1,9 @@
-## Interface: 120005
+## Interface: 120107
 ## Title: WQA - World Quest Alert
 ## Notes: Track specific world quests and get notified when they're active
 ## Author: Znuff
-## Version: 0.1.1
+## Version: 0.1.2
+## IconTexture: Interface\AddOns\WQA\WQA_Icon.tga
 ## SavedVariables: WQADB
 
 WQA.lua

@@ -124,7 +124,7 @@ local function ShowToast(questText, questID)
     toast:Show()
     table.insert(activeToasts, toast)
     RepositionToasts()
-    
+
     -- Play sound if enabled
     if WQADB.sound then
         PlaySound(WQADB.sound)
@@ -280,9 +280,9 @@ local function SetSound(arg)
         end
         return
     end
-    
+
     local lower = arg:lower()
-    
+
     if lower == "off" or lower == "false" or lower == "0" then
         WQADB.sound = false
         PrintSuccess("Sound disabled")
@@ -301,6 +301,273 @@ local function SetSound(arg)
     end
 end
 
+-- Quest management UI
+local questUI
+local QUESTS_PER_PAGE = 8
+
+local function IsQuestActive(questID)
+    local mapID = C_TaskQuest.GetQuestZoneID(questID)
+    if not mapID then
+        return false
+    end
+
+    local questsActive = C_TaskQuest.GetQuestsOnMap(mapID)
+    if not questsActive then
+        return false
+    end
+
+    for _, questInfo in ipairs(questsActive) do
+        if questInfo.questID == questID then
+            return true
+        end
+    end
+
+    return false
+end
+
+local function GetSortedQuestIDs()
+    local activeIDs = {}
+    local inactiveIDs = {}
+
+    for questID in pairs(WQADB.trackedQuests or {}) do
+        local id = tonumber(questID)
+        if id then
+            if IsQuestActive(id) then
+                table.insert(activeIDs, id)
+            else
+                table.insert(inactiveIDs, id)
+            end
+        end
+    end
+
+    table.sort(activeIDs)
+    table.sort(inactiveIDs)
+
+    for _, id in ipairs(inactiveIDs) do
+        table.insert(activeIDs, id)
+    end
+
+    return activeIDs
+end
+
+local function RefreshQuestUI()
+    if not questUI then
+        return
+    end
+
+    local ids = GetSortedQuestIDs()
+    local total = #ids
+    local maxPage = math.max(1, math.ceil(total / QUESTS_PER_PAGE))
+
+    questUI.page = math.min(math.max(questUI.page or 1, 1), maxPage)
+
+    for i = 1, QUESTS_PER_PAGE do
+        local row = questUI.rows[i]
+        local index = (questUI.page - 1) * QUESTS_PER_PAGE + i
+        local questID = ids[index]
+
+        if questID then
+            local questData = WQADB.trackedQuests[questID]
+                or WQADB.trackedQuests[tostring(questID)]
+            local title = C_TaskQuest.GetQuestInfoByQuestID(questID)
+            local desc = questData and questData.desc
+            local name = (desc and desc ~= "") and desc or title or "未知任务"
+
+            row.questID = questID
+            if IsQuestActive(questID) then
+                row.label:SetText("|cff00aaff" .. name .. "|r  |cff999999(ID: " .. questID .. ")|r")
+            else
+                row.label:SetText(name .. "  |cff999999(ID: " .. questID .. ")|r")
+            end
+            row:Show()
+
+        else
+            row.questID = nil
+            row:Hide()
+        end
+    end
+
+    questUI.pageText:SetText(string.format("%d / %d（共 %d 个）", questUI.page, maxPage, total))
+    questUI.prevButton:SetEnabled(questUI.page > 1)
+    questUI.nextButton:SetEnabled(questUI.page < maxPage)
+end
+
+local function CreateQuestUI()
+    if questUI then
+        return questUI
+    end
+
+    local panel = CreateFrame("Frame", "WQAQuestManagementFrame", UIParent, "BackdropTemplate")
+    panel:SetSize(420, 390)
+    panel:SetPoint("CENTER")
+    panel:SetFrameStrata("DIALOG")
+    panel:SetMovable(true)
+    panel:EnableMouse(true)
+    panel:RegisterForDrag("LeftButton")
+    panel:SetScript("OnDragStart", panel.StartMoving)
+    panel:SetScript("OnDragStop", panel.StopMovingOrSizing)
+
+    panel:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = true,
+        tileSize = 16,
+        edgeSize = 16,
+        insets = { left = 4, right = 4, top = 4, bottom = 4 }
+    })
+    panel:SetBackdropColor(0.04, 0.06, 0.10, 0.96)
+    panel:SetBackdropBorderColor(0, 0.75, 1, 1)
+
+    panel.page = 1
+    panel.rows = {}
+
+    local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 16, -14)
+    title:SetText("Tracking Quest Manager")
+
+    local close = CreateFrame("Button", nil, panel, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", 2, 2)
+
+    local input = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    input:SetSize(250, 28)
+    input:SetPoint("TOPLEFT", 20, -52)
+    input:SetAutoFocus(false)
+    input:SetMaxLetters(12)
+    input:SetNumeric(true)
+    input:SetTextInsets(8, 8, 0, 0)
+    input:SetScript("OnEnterPressed", function(self)
+        panel.addButton:Click()
+    end)
+
+    local inputHint = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    inputHint:SetPoint("BOTTOMLEFT", input, "TOPLEFT", 2, 3)
+    inputHint:SetText("Quest ID")
+
+    local addButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    addButton:SetSize(90, 28)
+    addButton:SetPoint("LEFT", input, "RIGHT", 10, 0)
+    addButton:SetText("Add")
+    panel.addButton = addButton
+
+    addButton:SetScript("OnClick", function()
+        local text = input:GetText()
+        local questID = tonumber(text)
+
+        if not questID or questID <= 0 then
+            PrintError("Please enter a valid quest ID.")
+            input:SetFocus()
+            return
+        end
+
+        AddQuest(questID)
+        input:SetText("")
+        input:ClearFocus()
+        RefreshQuestUI()
+    end)
+
+    for i = 1, QUESTS_PER_PAGE do
+        local row = CreateFrame("Frame", nil, panel)
+        row:SetSize(380, 30)
+        row:SetPoint("TOPLEFT", 20, -105 - (i - 1) * 31)
+
+        row.label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        row.label:SetPoint("LEFT", 4, 0)
+        row.label:SetWidth(320)
+        row.label:SetJustifyH("LEFT")
+        row.label:SetWordWrap(false)
+
+        row.deleteButton = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+        row.deleteButton:SetSize(28, 24)
+        row.deleteButton:SetPoint("RIGHT", 0, 0)
+        row.deleteButton:SetText("×")
+        row.deleteButton:SetScript("OnClick", function()
+            if row.questID then
+                DeleteQuest(row.questID)
+                RefreshQuestUI()
+            end
+        end)
+
+        panel.rows[i] = row
+    end
+
+    local prevButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    prevButton:SetSize(90, 26)
+    prevButton:SetPoint("BOTTOMLEFT", 20, 16)
+    prevButton:SetText("Prev Page")
+    prevButton:SetScript("OnClick", function()
+        panel.page = panel.page - 1
+        RefreshQuestUI()
+    end)
+
+    local nextButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    nextButton:SetSize(90, 26)
+    nextButton:SetPoint("BOTTOMRIGHT", -20, 16)
+    nextButton:SetText("Next Page")
+    nextButton:SetScript("OnClick", function()
+        panel.page = panel.page + 1
+        RefreshQuestUI()
+    end)
+
+    local pageText = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    pageText:SetPoint("BOTTOM", 0, 21)
+
+    panel.prevButton = prevButton
+    panel.nextButton = nextButton
+    panel.pageText = pageText
+
+    panel:Hide()
+    questUI = panel
+    return panel
+end
+
+
+-- Slash command: Open quest manager
+local function ToggleQuestUI()
+    local panel = CreateQuestUI()
+
+    if panel:IsShown() then
+        panel:Hide()
+    else
+        RefreshQuestUI()
+        panel:Show()
+    end
+end
+
+-- Minimap button
+local function CreateMinimapButton()
+    local button = CreateFrame("Button", "WQAMinimapButton", Minimap)
+    button:SetSize(36, 36)
+    button:SetPoint("CENTER", Minimap, "CENTER", 80, -80)
+
+    button.icon = button:CreateTexture(nil, "BACKGROUND")
+    button.icon:SetTexture("Interface\\AddOns\\WQA\\WQA_Icon")
+    button.icon:SetSize(20, 20)
+    button.icon:SetPoint("CENTER")
+
+    button.border = button:CreateTexture(nil, "OVERLAY")
+    button.border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+    button.border:SetSize(54, 54)
+    button.border:SetPoint("CENTER", 10, -10)
+
+    button:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+    button:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Left click: manage tracked quests", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+
+    button:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+
+    button:SetScript("OnClick", function(_, mouseButton)
+        if mouseButton == "LeftButton" then
+            ToggleQuestUI()
+        end
+    end)
+end
+
+
 -- Slash command: Show help
 local function ShowHelp()
     PrintInfo("WQA - World Quest Alert Commands:")
@@ -309,6 +576,7 @@ local function ShowHelp()
     Print("  /wqa delete <questID> - Remove a quest from tracking")
     Print("  /wqa check - Manually check for active quests")
     Print("  /wqa sound [on/off/soundID] - Toggle or set notification sound")
+    Print("  /wqa ui - A window to manage tracked quests")
     Print("  /wqa help - Show this help message")
 end
 
@@ -344,6 +612,9 @@ local function SlashHandler(msg)
     elseif cmd == "sound" then
         SetSound(args[2])
         
+    elseif cmd == "ui" then
+        ToggleQuestUI()
+        
     elseif cmd == "help" or cmd == "" then
         ShowHelp()
         
@@ -370,7 +641,7 @@ local function OnEvent(self, event, arg1)
         -- Register slash commands
         SLASH_WQA1 = "/wqa"
         SlashCmdList["WQA"] = SlashHandler
-        
+        CreateMinimapButton()
         Print("Loaded. Type /wqa help for commands.")
         
         frame:UnregisterEvent("ADDON_LOADED")
@@ -391,4 +662,3 @@ frame:RegisterEvent("ZONE_CHANGED_INDOORS")
 frame:RegisterEvent("QUEST_LOG_UPDATE")
 
 frame:SetScript("OnEvent", OnEvent)
-
